@@ -7,12 +7,14 @@ import plotly.graph_objects as go
 import base64
 from pathlib import Path
 from components import create_track_plot, render_track_panel, render_car_panel
+from streamlit_sortables import sort_items
 
 # Try to import WeatherClient (weather API wrapper). If unavailable, we'll fall back to a small mock.
 try:
     from weather import WeatherClient
 except Exception:
     WeatherClient = None
+
 
 # Page setup
 st.set_page_config(page_title="Race Strategy Dashboard", layout="wide")
@@ -378,48 +380,69 @@ st.markdown(get_css(), unsafe_allow_html=True)
 st.markdown(create_background_elements(), unsafe_allow_html=True)
 
 # Main content
-st.markdown('<h1>Real-Time Race Strategy Dashboard</h1>', unsafe_allow_html=True)
-st.markdown('<p class="subtitle">Simulating live race telemetry and pit strategy logic.</p>', unsafe_allow_html=True)
+st.markdown('<h1>Lyra</h1>', unsafe_allow_html=True)
 
-# Enable client-side drag/swap of panels (no external libs)
-st.markdown(
-    """
-    <style>
-    .panel.dragging { opacity: 0.7; outline: 1px dashed #59e1c6; }
-    .panel.drop-target { box-shadow: inset 0 0 0 2px rgba(89,225,198,0.45); }
-    </style>
-    <script>
-    (function(){
-      const init = () => {
-        const panels = Array.from(document.querySelectorAll('.panel'));
-        let dragSrc = null;
-        const swap = (a,b) => {
-          if (!a || !b || a===b) return;
-          const aParent = a.parentNode, bParent = b.parentNode;
-          const aNext = a.nextSibling, bNext = b.nextSibling;
-          aParent.insertBefore(b, aNext);
-          bParent.insertBefore(a, bNext);
-        };
-        panels.forEach(p => {
-          p.setAttribute('draggable','true');
-          p.addEventListener('dragstart', e => {
-            dragSrc = p; p.classList.add('dragging');
-            try { e.dataTransfer.setData('text/plain', 'panel'); } catch(_){}
-            e.dataTransfer.effectAllowed = 'move';
-          });
-          p.addEventListener('dragend', () => { p.classList.remove('dragging'); panels.forEach(x=>x.classList.remove('drop-target')); });
-          p.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect='move'; p.classList.add('drop-target'); });
-          p.addEventListener('dragleave', () => p.classList.remove('drop-target'));
-          p.addEventListener('drop', e => { e.preventDefault(); p.classList.remove('drop-target'); if (dragSrc) swap(dragSrc, p); });
-        });
-      };
-      const ready = () => document.readyState === 'complete' || document.readyState === 'interactive';
-      if (ready()) setTimeout(init, 0); else document.addEventListener('DOMContentLoaded', init);
-    })();
-    </script>
-    """,
-    unsafe_allow_html=True,
-)
+# --- EDIT MODE TOGGLE BUTTON ---
+if "edit_mode" not in st.session_state:
+    st.session_state.edit_mode = False
+
+col1, col2 = st.columns([9, 1])
+with col2:
+    toggle_label = "✅ Done" if st.session_state.edit_mode else "✏️ Edit Layout"
+    if st.button(toggle_label):
+        st.session_state.edit_mode = not st.session_state.edit_mode
+
+# Enable drag-and-drop only in edit mode
+if st.session_state.edit_mode:
+    st.markdown(
+        """
+        <style>
+        .panel.dragging { opacity: 0.7; outline: 1px dashed #59e1c6; }
+        .panel.drop-target { box-shadow: inset 0 0 0 2px rgba(89,225,198,0.45); }
+        .panel { cursor: move; }
+        </style>
+        <script>
+        (function(){
+          const init = () => {
+            const panels = Array.from(document.querySelectorAll('.panel'));
+            let dragSrc = null;
+            const swap = (a,b) => {
+              if (!a || !b || a===b) return;
+              const aParent = a.parentNode, bParent = b.parentNode;
+              const aNext = a.nextSibling, bNext = b.nextSibling;
+              aParent.insertBefore(b, aNext);
+              bParent.insertBefore(a, bNext);
+            };
+            panels.forEach(p => {
+              p.setAttribute('draggable','true');
+              p.addEventListener('dragstart', e => {
+                dragSrc = p; p.classList.add('dragging');
+                try { e.dataTransfer.setData('text/plain', 'panel'); } catch(_){}
+                e.dataTransfer.effectAllowed = 'move';
+              });
+              p.addEventListener('dragend', () => { p.classList.remove('dragging'); panels.forEach(x=>x.classList.remove('drop-target')); });
+              p.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect='move'; p.classList.add('drop-target'); });
+              p.addEventListener('dragleave', () => p.classList.remove('drop-target'));
+              p.addEventListener('drop', e => { e.preventDefault(); p.classList.remove('drop-target'); if (dragSrc) swap(dragSrc, p); });
+            });
+          };
+          const ready = () => document.readyState === 'complete' || document.readyState === 'interactive';
+          if (ready()) setTimeout(init, 0); else document.addEventListener('DOMContentLoaded', init);
+        })();
+        </script>
+        """,
+        unsafe_allow_html=True,
+    )
+else:
+    # Disable drag visuals when not in edit mode
+    st.markdown(
+        """
+        <style>
+        .panel { cursor: default !important; }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 # Simulation setup
 laps = 20
@@ -440,89 +463,111 @@ for lap in range(1, laps + 1):
 
 df = pd.DataFrame(data, columns=["lap", "lap_time", "tire_wear", "fuel"])
 
+# --- Sortable Widgets ---
+widgets = ["Track View", "Car Telemetry", "Strategy"]
+if st.session_state.edit_mode:
+    st.markdown("🛠 **Edit Mode:** Drag widgets to reorder their layout.")
+    sorted_widgets = sort_items(widgets, direction="horizontal")
+else:
+    sorted_widgets = widgets
+
 # ----- Layout: three-column dashboard mirroring target UI -----
-left_col, center_col, right_col = st.columns([1.2, 1.6, 1.2])
+cols = st.columns([1.2, 1.6, 1.2])
+sections = {
+    "Track View": cols[0],
+    "Car Telemetry": cols[1], 
+    "Strategy": cols[2]
+}
 
-with left_col:
-    # Race Status (Track View)
-    track_plot = render_track_panel()
+# --- Render sections dynamically based on order ---
+track_plot = None
+decision_card = None
 
-    # Video placeholder (bigger and square: equal width/height)
-    st.markdown('<div class="panel"><div class="panel-title">LIVE CAMERA</div><div class="panel-placeholder" style="min-height:300px; aspect-ratio: 1 / 1;"></div></div>', unsafe_allow_html=True)
+for widget in sorted_widgets:
+    with sections[widget]:
+        st.markdown(f'<div class="panel" id="{widget.lower().replace(" ", "-")}-panel">', unsafe_allow_html=True)
+        
+        if widget == "Track View":
+            # Race Status (Track View)
+            track_plot = render_track_panel()
+            
+            # Video placeholder (bigger and square: equal width/height)
+            st.markdown('<div class="panel"><div class="panel-title">LIVE CAMERA</div><div class="panel-placeholder" style="min-height:300px; aspect-ratio: 1 / 1;"></div></div>', unsafe_allow_html=True)
 
-with center_col:
-    # Car visualization from Elements folder
-    render_car_panel()
+        elif widget == "Car Telemetry":
+            # Car visualization from Elements folder
+            render_car_panel()
 
-    # Engine and Fuel panels under the car image (side-by-side like reference)
-    ef1, ef2 = st.columns(2)
-    with ef1:
-        st.markdown('<div class="panel"><div class="panel-title">ENGINE TEMP (C)</div><div class="panel-placeholder" style="min-height:100px;"></div></div>', unsafe_allow_html=True)
-    with ef2:
-        st.markdown('<div class="panel"><div class="panel-title">FUEL (%)</div><div class="panel-placeholder" style="min-height:100px;"></div></div>', unsafe_allow_html=True)
+            # Engine and Fuel panels under the car image (side-by-side like reference)
+            ef1, ef2 = st.columns(2)
+            with ef1:
+                st.markdown('<div class="panel"><div class="panel-title">ENGINE TEMP (C)</div><div class="panel-placeholder" style="min-height:100px;"></div></div>', unsafe_allow_html=True)
+            with ef2:
+                st.markdown('<div class="panel"><div class="panel-title">FUEL (%)</div><div class="panel-placeholder" style="min-height:100px;"></div></div>', unsafe_allow_html=True)
 
-with right_col:
-    # Strategy decision card sits at the top
-    decision_card = st.empty()
+        elif widget == "Strategy":
+            # Strategy decision card sits at the top
+            decision_card = st.empty()
 
-    # Place Lap Time Trend directly under the decision card
-    st.markdown('<div class="panel"><div class="panel-title">LAP TIME TREND</div>', unsafe_allow_html=True)
-    lap_chart = st.empty()
-    st.markdown('</div>', unsafe_allow_html=True)
+            # Place Lap Time Trend directly under the decision card
+            st.markdown('<div class="panel"><div class="panel-title">LAP TIME TREND</div>', unsafe_allow_html=True)
+            lap_chart = st.empty()
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    # Weather section moved to right side
-    # Create an updatable placeholder for the weather panel
-    weather_widget = st.empty()
+            # Create an updatable placeholder for the weather panel
+            weather_widget = st.empty()
 
-    # Default coordinates (Austin, TX). Change to track coordinates if known.
-    _weather_lat, _weather_lon = 30.2672, -97.7431
+            # Default coordinates (Austin, TX). Change to track coordinates if known.
+            _weather_lat, _weather_lon = 30.2672, -97.7431
 
-    # Instantiate WeatherClient if available (graceful fallback to mock data)
-    _wc = None
-    if WeatherClient:
-        try:
-            _wc = WeatherClient(selected_date=datetime.date.today().isoformat())
-        except Exception:
+            # Instantiate WeatherClient if available (graceful fallback to mock data)
             _wc = None
+            if WeatherClient:
+                try:
+                    _wc = WeatherClient(selected_date=datetime.date.today().isoformat())
+                except Exception:
+                    _wc = None
 
-    def _get_weather_snapshot():
-        """Return weather dict with either real data or a mock snapshot."""
-        if _wc:
-            try:
-                epochs = _wc.generate_target_epochs(1)
-                target_epoch = int(epochs[0])
-                res = _wc.get_weather_at_time(_weather_lat, _weather_lon, target_epoch)
-            except Exception as e:
-                res = {"error": "exception", "message": str(e)}
-        else:
-            # Mock data when WeatherClient / network isn't available
-            res = {"current": {"temp": 22.4, "humidity": 56.0, "wind_speed": 3.5, "wind_dir": 135.0, "precip": 0.0, "pressure": 1013.5}}
-        return res
+            def _get_weather_snapshot():
+                """Return weather dict with either real data or a mock snapshot."""
+                if _wc:
+                    try:
+                        epochs = _wc.generate_target_epochs(1)
+                        target_epoch = int(epochs[0])
+                        res = _wc.get_weather_at_time(_weather_lat, _weather_lon, target_epoch)
+                    except Exception as e:
+                        res = {"error": "exception", "message": str(e)}
+                else:
+                    # Mock data when WeatherClient / network isn't available
+                    res = {"current": {"temp": 22.4, "humidity": 56.0, "wind_speed": 3.5, "wind_dir": 135.0, "precip": 0.0, "pressure": 1013.5}}
+                return res
 
-    # Initial render of the weather panel (will be updated inside simulation loop)
-    _res = _get_weather_snapshot()
-    if "error" in _res:
-        _body = f"<div class='panel'><div class='panel-title'>WEATHER</div><div class='panel-placeholder' style='min-height:120px;padding:12px;'>Error: {_res.get('message','unknown')}</div></div>"
-    else:
-        _cur = _res["current"]
-        _body = f'''
-        <div class='panel'>
-          <div class='panel-title'>WEATHER</div>
-          <div style="padding:12px; min-height:120px; display:flex; gap:12px; align-items:center;">
-            <div style="flex:0 0 110px; text-align:center;">
-              <div style="font-family: 'Orbitron', monospace; color:#59e1c6; font-size:48px; font-weight:700;">{_cur.get('temp', 0):.1f}°C</div>
-              <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:12px;">Current</div>
-            </div>
-            <div style="flex:1;">
-              <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Humidity: <strong style='color:#f1faee'>{_cur.get('humidity', 0):.0f}%</strong></div>
-              <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Wind: <strong style='color:#f1faee'>{_cur.get('wind_speed', 0):.1f} m/s</strong> @ {_cur.get('wind_dir', 0):.0f}°</div>
-              <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Precip: <strong style='color:#f1faee'>{_cur.get('precip', 0):.1f} mm</strong></div>
-              <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Pressure: <strong style='color:#f1faee'>{_cur.get('pressure', 0):.0f} hPa</strong></div>
-            </div>
-          </div>
-        </div>
-        '''
-    weather_widget.markdown(_body, unsafe_allow_html=True)
+            # Initial render of the weather panel (will be updated inside simulation loop)
+            _res = _get_weather_snapshot()
+            if "error" in _res:
+                _body = f"<div class='panel'><div class='panel-title'>WEATHER</div><div class='panel-placeholder' style='min-height:120px;padding:12px;'>Error: {_res.get('message','unknown')}</div></div>"
+            else:
+                _cur = _res["current"]
+                _body = f'''
+                <div class='panel'>
+                  <div class='panel-title'>WEATHER</div>
+                  <div style="padding:12px; min-height:120px; display:flex; gap:12px; align-items:center;">
+                    <div style="flex:0 0 110px; text-align:center;">
+                      <div style="font-family: 'Orbitron', monospace; color:#59e1c6; font-size:48px; font-weight:700;">{_cur.get('temp', 0):.1f}°C</div>
+                      <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:12px;">Current</div>
+                    </div>
+                    <div style="flex:1;">
+                      <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Humidity: <strong style='color:#f1faee'>{_cur.get('humidity', 0):.0f}%</strong></div>
+                      <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Wind: <strong style='color:#f1faee'>{_cur.get('wind_speed', 0):.1f} m/s</strong> @ {_cur.get('wind_dir', 0):.0f}°</div>
+                      <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Precip: <strong style='color:#f1faee'>{_cur.get('precip', 0):.1f} mm</strong></div>
+                      <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Pressure: <strong style='color:#f1faee'>{_cur.get('pressure', 0):.0f} hPa</strong></div>
+                    </div>
+                  </div>
+                </div>
+                '''
+            weather_widget.markdown(_body, unsafe_allow_html=True)
+        
+        st.markdown('</div>', unsafe_allow_html=True)
 
 
 # Function to make pit decision
@@ -572,47 +617,19 @@ for i in range(len(df)):
         yaxis=dict(gridcolor='rgba(255,255,255,0.1)')
     )
     lap_chart.plotly_chart(fig2, use_container_width=True)
-        # Strategy decision
+
+    # Strategy decision
     decision, color = get_decision(tire_wear, lap_delta)
     decision_card.markdown(
-                f"""
-                <div class="decision-card">
-                        <h2 style="color:white; font-family: 'Orbitron', monospace; margin-bottom: 1rem;">{decision}</h2>
-                        <p style="color:#f1faee; font-size: 1.1rem; margin: 0.5rem 0;">Lap: {lap}</p>
-                        <p style="color:#a8dadc; font-size: 1rem; margin: 0.5rem 0;">Tire Wear: {tire_wear:.1f}%</p>
-                        <p style="color:#a8dadc; font-size: 1rem; margin: 0.5rem 0;">Fuel: {fuel:.1f}%</p>
-                </div>
-                """,
-                unsafe_allow_html=True
-        )
-
-        # Update weather snapshot each loop to keep it fresh
-    try:
-                _res = _get_weather_snapshot()
-                if "error" in _res:
-                        _body = f"<div class='panel'><div class='panel-title'>WEATHER</div><div class='panel-placeholder' style='min-height:120px;padding:12px;'>Error: {_res.get('message','unknown')}</div></div>"
-                else:
-                        _cur = _res["current"]
-                        _body = f'''
-                        <div class='panel'>
-                            <div class='panel-title'>WEATHER</div>
-                            <div style="padding:12px; min-height:120px; display:flex; gap:12px; align-items:center;">
-                                <div style="flex:0 0 110px; text-align:center;">
-                                    <div style="font-family: 'Orbitron', monospace; color:#59e1c6; font-size:48px; font-weight:700;">{_cur.get('temp', 0):.1f}°C</div>
-                                    <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:12px;">Current</div>
-                                </div>
-                                <div style="flex:1;">
-                                    <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Humidity: <strong style='color:#f1faee'>{_cur.get('humidity', 0):.0f}%</strong></div>
-                                    <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Wind: <strong style='color:#f1faee'>{_cur.get('wind_speed', 0):.1f} m/s</strong> @ {_cur.get('wind_dir', 0):.0f}°</div>
-                                    <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Precip: <strong style='color:#f1faee'>{_cur.get('precip', 0):.1f} mm</strong></div>
-                                    <div style="font-family: 'Orbitron', monospace; color:#a8dadc; font-size:14px;">Pressure: <strong style='color:#f1faee'>{_cur.get('pressure', 0):.0f} hPa</strong></div>
-                                </div>
-                            </div>
-                        </div>
-                        '''
-                weather_widget.markdown(_body, unsafe_allow_html=True)
-    except Exception:
-                # Swallow rendering errors to avoid breaking simulation loop
-                pass
+        f"""
+        <div class="decision-card">
+            <h2 style="color:white; font-family: 'Orbitron', monospace; margin-bottom: 1rem;">{decision}</h2>
+            <p style="color:#f1faee; font-size: 1.1rem; margin: 0.5rem 0;">Lap: {lap}</p>
+            <p style="color:#a8dadc; font-size: 1rem; margin: 0.5rem 0;">Tire Wear: {tire_wear:.1f}%</p>
+            <p style="color:#a8dadc; font-size: 1rem; margin: 0.5rem 0;">Fuel: {fuel:.1f}%</p>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
 
     time.sleep(update_interval)

@@ -7,6 +7,7 @@ import plotly.graph_objects as go
 import base64
 from pathlib import Path
 from components import create_track_plot, render_track_panel, render_car_panel
+from ai_commentary import AICommentarySystem, create_commentary_interface, play_audio
 
 # Try to import WeatherClient (weather API wrapper). If unavailable, we'll fall back to a small mock.
 try:
@@ -15,7 +16,7 @@ except Exception:
     WeatherClient = None
 
 # Page setup
-st.set_page_config(page_title="Race Strategy Dashboard", layout="wide")
+st.set_page_config(page_title="Lyra", layout="wide", page_icon="components/favicon.ico")
 
 # Custom CSS for gradient theme and animations
 def get_css():
@@ -491,7 +492,24 @@ st.markdown(get_css(), unsafe_allow_html=True)
 st.markdown(create_background_elements(), unsafe_allow_html=True)
 
 # Main content
-st.markdown('<h1>Lyra: A Real-Time Race Strategy Dashboard</h1>', unsafe_allow_html=True)
+#st.image('/Users/anudeepbonagiri/Desktop/hackTX v2.0/northmark-dashboard/lyra.png', caption=None, width=100)
+st.markdown(
+    """
+    <div style="text-align: center;">
+        <img src="data:image/png;base64,{}" width="167">
+    </div>
+    """.format(
+        # Convert your local image file to a base64 string
+        # so it can be embedded directly into the HTML
+        base64.b64encode(open('/Users/anudeepbonagiri/Desktop/hackTX v2.0/northmark-dashboard/lyra.png', 'rb').read()).decode()
+    ),
+    unsafe_allow_html=True
+)
+
+# AI Commentary System
+commentary_system = AICommentarySystem()
+gemini_key, elevenlabs_key, voice_id = create_commentary_interface()
+
 
 # Enable client-side drag/swap of panels (no external libs)
 st.markdown(
@@ -569,12 +587,13 @@ with center_col:
     # Car visualization from Elements folder
     render_car_panel()
 
-    # Engine and Fuel panels under the car image (side-by-side like reference)
-    ef1, ef2 = st.columns(2)
-    with ef1:
-        st.markdown('<div class="panel"><div class="panel-title">ENGINE TEMP (C)</div><div class="panel-placeholder" style="min-height:100px;"></div></div>', unsafe_allow_html=True)
-    with ef2:
-        st.markdown('<div class="panel"><div class="panel-title">FUEL (%)</div><div class="panel-placeholder" style="min-height:100px;"></div></div>', unsafe_allow_html=True)
+    # Live Commentary button under the car image
+    st.markdown('<div class="panel"><div class="panel-title">AI COMMENTARY</div>', unsafe_allow_html=True)
+    
+    # Commentary button placeholder (will be updated in simulation loop)
+    commentary_button_placeholder = st.empty()
+    
+    st.markdown('</div>', unsafe_allow_html=True)
 
 with right_col:
     # Strategy decision card sits at the top
@@ -666,6 +685,8 @@ for i in range(len(df)):
     # Track plot using component
     fig = create_track_plot(lap, laps, radius)
     track_plot.plotly_chart(fig, use_container_width=True)
+    
+    # Race Status removed - track visualization only
 
     # Lap time trend
     fig2 = go.Figure()
@@ -695,15 +716,18 @@ for i in range(len(df)):
     
     decision_card.markdown(
         f"""
-        <div class="decision-card">
-            <h2 style="color:white; font-family: 'Orbitron', monospace; margin-bottom: 1rem;">{decision}</h2>
-            <p style="color:#f1faee; font-size: 1.1rem; margin: 0.5rem 0;">Lap: {lap}</p>
-            <p style="color:#a8dadc; font-size: 1rem; margin: 0.5rem 0;">Tire Wear: {tire_wear:.1f}%</p>
-            <div class="fuel-inline-container">
-                <span class="fuel-label">Fuel: {fuel:.1f}%</span>
-                <div class="fuel-icon-clean">
-                    <div class="fuel-level-clean {fuel_level_class}" style="height: {fuel_height}px;">
-                        <div class="fuel-ripple"></div>
+        <div class="panel">
+            <div class="panel-title">STRATEGY DECISION</div>
+            <div style="padding: 1rem; text-align: center;">
+                <h2 style="color:{color}; font-family: 'Orbitron', monospace; margin-bottom: 1rem; font-size: 1.5rem;">{decision}</h2>
+                <p style="color:#f1faee; font-size: 1.1rem; margin: 0.5rem 0;">Lap: {lap}</p>
+                <p style="color:#a8dadc; font-size: 1rem; margin: 0.5rem 0;">Tire Wear: {tire_wear:.1f}%</p>
+                <div class="fuel-inline-container" style="justify-content: center;">
+                    <span class="fuel-label">Fuel: {fuel:.1f}%</span>
+                    <div class="fuel-icon-clean">
+                        <div class="fuel-level-clean {fuel_level_class}" style="height: {fuel_height}px;">
+                            <div class="fuel-ripple"></div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -711,6 +735,82 @@ for i in range(len(df)):
         """,
         unsafe_allow_html=True
     )
+    
+    # Store current race data in session state for commentary
+    st.session_state.current_lap = lap
+    st.session_state.current_lap_time = lap_time
+    st.session_state.current_tire_wear = tire_wear
+    st.session_state.current_fuel = fuel
+    st.session_state.current_decision = decision
+    st.session_state.current_weather = _cur.get('temp', 0) if '_cur' in locals() else 22.4
+    
+    # Update commentary button in the loop (no page refresh)
+    with commentary_button_placeholder.container():
+        # Initialize session state for commentary if not exists
+        if 'commentary_generated' not in st.session_state:
+            st.session_state.commentary_generated = False
+        if 'commentary_text' not in st.session_state:
+            st.session_state.commentary_text = ""
+        if 'commentary_audio' not in st.session_state:
+            st.session_state.commentary_audio = None
+        if 'show_commentary' not in st.session_state:
+            st.session_state.show_commentary = False
+            
+        # Create columns for button and status
+        col1, col2 = st.columns([3, 1])
+        
+        with col1:
+            if st.button("🎙️ Generate Live Commentary", help="Click to generate AI commentary for current race state", use_container_width=True, key=f"commentary_btn_{i}"):
+                if gemini_key and elevenlabs_key and gemini_key != "your_gemini_api_key_here" and elevenlabs_key != "your_elevenlabs_api_key_here":
+                    # Store current race state for async processing
+                    st.session_state.current_race_stats = {
+                        'lap': lap,
+                        'lap_time': lap_time,
+                        'tire_wear': tire_wear,
+                        'fuel': fuel,
+                        'decision': decision,
+                        'weather': _cur.get('temp', 0) if '_cur' in locals() else 22.4
+                    }
+                    
+                    # Generate commentary without blocking
+                    with st.spinner("Generating commentary..."):
+                        commentary_text = commentary_system.generate_commentary(st.session_state.current_race_stats)
+                        if commentary_text and not commentary_text.startswith("Error"):
+                            st.session_state.commentary_text = commentary_text
+                            
+                            # Generate audio
+                            commentary_audio = commentary_system.text_to_speech(commentary_text)
+                            if commentary_audio:
+                                st.session_state.commentary_audio = commentary_audio
+                            
+                            st.session_state.commentary_generated = True
+                            st.session_state.show_commentary = True
+                            st.rerun()
+                        else:
+                            st.error("Failed to generate commentary text")
+                else:
+                    st.warning("Please configure your API keys in the .env file!")
+        
+        with col2:
+            if st.session_state.get('show_commentary', False):
+                if st.button("❌", help="Close commentary", key=f"close_commentary_{i}"):
+                    st.session_state.show_commentary = False
+                    st.session_state.commentary_generated = False
+                    st.rerun()
+        
+        # Display commentary if generated
+        if st.session_state.get('show_commentary', False) and st.session_state.get('commentary_text', ""):
+            st.markdown("**📝 Live Commentary:**")
+            with st.container():
+                st.info(st.session_state.commentary_text)
+                
+                if st.session_state.get('commentary_audio'):
+                    st.audio(st.session_state.commentary_audio, format="audio/mpeg")
+                    
+                # Auto-hide after showing (optional)
+                if st.button("🔄 Generate New Commentary", key=f"refresh_commentary_{i}"):
+                    st.session_state.show_commentary = False
+                    st.session_state.commentary_generated = False
 
     # Video switching based on tire wear
     if tire_wear > 65 and tire_wear < 66:
